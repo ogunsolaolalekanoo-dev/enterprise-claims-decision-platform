@@ -1,0 +1,6 @@
+data/*.csv
+data/ground_truth_manifest.json
+.env
+__pycache__/
+*.pyc
+venv/
