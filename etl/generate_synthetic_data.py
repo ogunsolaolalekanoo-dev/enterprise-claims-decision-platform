@@ -228,12 +228,34 @@ def gen_fact_claims(scale_cfg, members, providers, pharmacies, diagnoses, proced
 
     inpatient_procedure_id = procedures.loc[procedures["category"] == "Inpatient Stay", "procedure_id"].iloc[0]
 
+    # --- Persistent per-member cost propensity ---
+    # Without this, member_sk would be selected uniformly at random for every
+    # claim independently, giving each member's total cost across ANY time
+    # window essentially zero correlation with their cost in any other window
+    # (verified: this was the original design, and it produced a 0.0035
+    # correlation between a member's 2024 and 2025 total cost -- no usable
+    # signal for the Phase 3 risk scoring model at all). Real members have
+    # persistent cost tendencies (chronic conditions, health status) that
+    # correlate with risk_tier. This propensity is fixed once per member and
+    # used both to weight how often they're selected for a claim AND to scale
+    # the size of their claims, so the effect shows up consistently across
+    # the whole 2-year window, not just within a single claim.
+    risk_propensity_base = {"Low": 0.7, "Medium": 1.1, "High": 1.8, "Catastrophic": 3.0}
+    member_propensity = {}
+    for _, m in members.iterrows():
+        base = risk_propensity_base.get(m["risk_tier"], 1.0)
+        individual_noise = np.random.lognormal(mean=0, sigma=0.35)  # within-tier individual variation
+        member_propensity[m["member_sk"]] = base * individual_noise
+
+    propensity_weights = np.array([member_propensity[sk] for sk in member_sks])
+    propensity_weights = propensity_weights / propensity_weights.sum()
+
     rows = []
     fraud_indices = set(random.sample(range(n_claims), n_fraud))
     next_claim_num = 0
 
     for i in range(n_claims):
-        member_sk = random.choice(member_sks)
+        member_sk = np.random.choice(member_sks, p=propensity_weights)
         member_row = members.loc[members["member_sk"] == member_sk].iloc[0]
         service_date = random.choice(date_range)
 
@@ -246,7 +268,7 @@ def gen_fact_claims(scale_cfg, members, providers, pharmacies, diagnoses, proced
         procedure_id = random.choice(procedure_ids) if claim_type == "Medical" else None
         is_index_admission = claim_type == "Medical" and procedure_id == inpatient_procedure_id
 
-        base_billed = np.random.lognormal(mean=6.0, sigma=1.1) * trend_multiplier
+        base_billed = np.random.lognormal(mean=6.0, sigma=1.1) * trend_multiplier * member_propensity[member_sk]
         if is_fraud:
             # True fraud pattern: abnormally high billed amount relative to peers —
             # this is the signal the fraud model in Phase 3 needs to learn to recover.
