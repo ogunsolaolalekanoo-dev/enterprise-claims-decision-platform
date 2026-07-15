@@ -21,7 +21,9 @@ import streamlit as st
 import plotly.graph_objects as go
 import pandas as pd
 
-API_BASE = "http://localhost:8000"
+import os
+
+API_BASE = os.environ.get("API_BASE", "http://localhost:8000")
 
 st.set_page_config(page_title="Claims Decision Support Platform", layout="wide", initial_sidebar_state="expanded")
 

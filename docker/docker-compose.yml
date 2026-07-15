@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: ecdsp-postgres
+    environment:
+      POSTGRES_DB: ecdsp
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: devpass123
+    ports:
+      - "5434:5432"
+    volumes:
+      # Postgres runs files in /docker-entrypoint-initdb.d alphabetically on
+      # first startup only -- the existing 01_/02_/03_ naming in sql/ already
+      # matches the required execution order (schema -> functions -> views).
+      - ../sql:/docker-entrypoint-initdb.d
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ecdsp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  etl:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.etl
+    container_name: ecdsp-etl
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ECDSP_DB_HOST: postgres
+      ECDSP_DB_PORT: 5432
+      ECDSP_DB_NAME: ecdsp
+      ECDSP_DB_USER: postgres
+      ECDSP_DB_PASSWORD: devpass123
+    volumes:
+      - ../data:/app/data
+      - ../models/artifacts:/app/models/artifacts
+    # This service is meant to be run on demand, not left running:
+    #   docker compose run --rm etl
+    # It generates synthetic data, loads it, and trains all four models.
+    profiles: ["etl"]
+    command: >
+      sh -c "
+        cd etl && python3 generate_synthetic_data.py --scale small --out ../data &&
+        python3 load_data.py --data-dir ../data &&
+        cd ../models && python3 train_all.py --data-dir ../data
+      "
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    container_name: ecdsp-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ECDSP_DB_HOST: postgres
+      ECDSP_DB_PORT: 5432
+      ECDSP_DB_NAME: ecdsp
+      ECDSP_DB_USER: postgres
+      ECDSP_DB_PASSWORD: devpass123
+    volumes:
+      - ../data:/app/data
+      - ../models/artifacts:/app/models/artifacts
+    ports:
+      - "8000:8000"
+    healthcheck:
+      # No curl in the python:3.11-slim base image -- use Python directly.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dashboard
+    container_name: ecdsp-dashboard
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_BASE: http://api:8000
+    ports:
+      - "8501:8501"
+
+volumes:
+  pgdata:

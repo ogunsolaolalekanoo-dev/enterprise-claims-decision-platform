@@ -1,0 +1,16 @@
+FROM python:3.11-slim
+
+# libgomp1 is required by LightGBM/CatBoost at runtime.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY etl/ ./etl/
+COPY sql/ ./sql/
+COPY models/*.py ./models/
+
+CMD ["sh", "-c", "cd etl && python3 generate_synthetic_data.py --scale small --out ../data && python3 load_data.py --data-dir ../data"]
