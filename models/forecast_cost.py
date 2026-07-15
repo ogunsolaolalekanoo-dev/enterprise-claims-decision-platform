@@ -139,6 +139,7 @@ def fit_lgb(full_df: pd.DataFrame, train_len: int, horizon: int) -> np.ndarray:
 
 
 def main(data_dir: Path, holdout_months: int = 4):
+    mlflow.set_tracking_uri("sqlite:///mlflow.db")
     mlflow.set_experiment("ecdsp_cost_forecast")
 
     monthly = load_monthly_series(data_dir)
