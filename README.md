@@ -14,6 +14,68 @@ below for why, and exactly what's verifiable.
 
 ---
 
+## The Business Problem
+
+A health plan or PBM's decision-support function is asked two different
+kinds of questions on a recurring basis, and most internal tooling only
+answers one of them well:
+
+1. **"What's happening?"** — monitoring: current cost trends, risk
+   concentration, fraud exposure, readmission rates. Usually served fine
+   by a BI dashboard sitting on top of a data warehouse.
+2. **"What happens if?"** — scenario and forecast: the financial and risk
+   impact of a volume change, a drug price shift, a reimbursement policy
+   change, or a fraud spike. Usually a slow, manual process — a
+   spreadsheet model rebuilt for each ask, disconnected from whatever
+   warehouse and models already know what's happening today.
+
+Most internal tools -- and most portfolio projects -- build one of these
+well and treat the other as an afterthought. This platform is built so
+the **same warehouse and the same trained models answer both**: the
+scenario engine doesn't reconstruct its own baseline from scratch, it
+queries the real 2025 data and calls the same fraud/risk/forecast models
+already serving the monitoring dashboard (`ARCHITECTURE.md` Section 2's
+single-source-of-truth design). That's the actual solution to the actual
+problem, not just an engineering nicety.
+
+| Business Question | Answered By |
+|---|---|
+| "What's our current cost and risk exposure?" | Executive Overview page, `/dashboard` endpoint |
+| "Which claims look fraudulent right now?" | Fraud detection model, `/fraud` endpoint |
+| "Which members are likely to be high-cost next year?" | Prospective risk scoring model, `/risk/{member_id}` endpoint |
+| "Are we going to see more readmissions, and for whom?" | Readmission prediction model, tied to risk tier and chronic conditions |
+| "What's our cost trajectory over the next N months?" | Cost forecasting model, `/forecast` endpoint |
+| "What happens to our bottom line if claim volume jumps 15%, drug prices rise, or reimbursement changes?" | Scenario engine (the platform's centerpiece), `/scenario` endpoint |
+
+---
+
+## Problems Caught and Fixed Along the Way
+
+Not a clean build — and the record of catching problems is part of what
+makes this project's claims defensible. Full detail linked, not repeated:
+
+- **Readmission ground truth was initially unlearnable** — assigned
+  uniformly at random, producing identical ~12% rates across every risk
+  tier (verified, not assumed). Fixed by weighting injection to risk tier
+  and chronic-diagnosis status. → [Data & Ground Truth](#data--ground-truth)
+- **Risk scoring's target had zero correlation with its own features** —
+  a member's past cost predicted their future cost at r=0.0035. Fixed by
+  adding persistent per-member cost propensity to the data generator. →
+  [Data & Ground Truth](#data--ground-truth)
+- **A live dashboard crash** (`st.dataframe` + a deprecated Streamlit
+  parameter) caught from a real screenshot, root-caused, fixed, and
+  re-verified against the exact failure scenario, not just re-tested
+  generically. → [DEPLOYMENT.md](DEPLOYMENT.md)
+- **XGBoost segfaults on this dev machine** — three real fix attempts,
+  none fully resolved it, so every model uses CatBoost + LightGBM instead,
+  documented rather than hidden. → [Documented Limitations](#documented-limitations)
+- **Naive ensemble averaging underperformed the stronger single model**,
+  independently, in three different models (fraud, readmission, risk
+  scoring) — a real, repeated finding, not a one-off. →
+  [Documented Limitations](#documented-limitations)
+
+---
+
 ## Quick Start
 
 **Option A — Docker Compose (fastest, least manual setup):**
