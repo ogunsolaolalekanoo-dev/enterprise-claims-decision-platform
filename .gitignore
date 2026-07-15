@@ -4,3 +4,6 @@ data/ground_truth_manifest.json
 __pycache__/
 *.pyc
 venv/
+mlruns/
+mlflow.db
+models/catboost_info/
