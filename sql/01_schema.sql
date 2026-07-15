@@ -158,6 +158,8 @@ CREATE TABLE fact_claims (
     member_responsibility NUMERIC(12,2) NOT NULL,
     days_to_adjudicate   SMALLINT,
     is_fraud_truth       BOOLEAN NOT NULL DEFAULT FALSE,  -- injected ground truth, synthetic data only
+    is_index_admission   BOOLEAN NOT NULL DEFAULT FALSE,  -- TRUE if this is an inpatient stay (candidate for readmission analysis)
+    is_readmission_truth BOOLEAN NOT NULL DEFAULT FALSE,  -- TRUE if this index admission was followed by a genuine 30-day readmission (injected ground truth)
     load_timestamp       TIMESTAMP NOT NULL DEFAULT now(),
     CONSTRAINT chk_paid_le_billed CHECK (paid_amount <= billed_amount),
     PRIMARY KEY (claim_line_id, service_date)

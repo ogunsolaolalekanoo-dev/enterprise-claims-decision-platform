@@ -137,7 +137,7 @@ def load_fact_claims(conn, df: pd.DataFrame):
         "procedure_id", "drug_sk", "plan_id", "geography_id", "date_id",
         "service_date", "claim_type", "claim_status", "billed_amount",
         "allowed_amount", "paid_amount", "member_responsibility",
-        "days_to_adjudicate", "is_fraud_truth",
+        "days_to_adjudicate", "is_fraud_truth", "is_index_admission", "is_readmission_truth",
     ]
     with conn.cursor() as cur:
         cols_sql = ", ".join(columns)

@@ -226,8 +226,11 @@ def gen_fact_claims(scale_cfg, members, providers, pharmacies, diagnoses, proced
     drug_sks = drugs["drug_sk"].tolist()
     date_range = calendar["full_date"].tolist()
 
+    inpatient_procedure_id = procedures.loc[procedures["category"] == "Inpatient Stay", "procedure_id"].iloc[0]
+
     rows = []
     fraud_indices = set(random.sample(range(n_claims), n_fraud))
+    next_claim_num = 0
 
     for i in range(n_claims):
         member_sk = random.choice(member_sks)
@@ -240,24 +243,29 @@ def gen_fact_claims(scale_cfg, members, providers, pharmacies, diagnoses, proced
 
         is_fraud = i in fraud_indices
         claim_type = random.choices(["Medical", "Pharmacy"], weights=[0.7, 0.3])[0]
+        procedure_id = random.choice(procedure_ids) if claim_type == "Medical" else None
+        is_index_admission = claim_type == "Medical" and procedure_id == inpatient_procedure_id
 
         base_billed = np.random.lognormal(mean=6.0, sigma=1.1) * trend_multiplier
         if is_fraud:
             # True fraud pattern: abnormally high billed amount relative to peers —
             # this is the signal the fraud model in Phase 3 needs to learn to recover.
             base_billed *= random.uniform(3.0, 8.0)
+        if is_index_admission:
+            base_billed *= random.uniform(4.0, 10.0)  # inpatient stays cost meaningfully more
 
         allowed = round(base_billed * random.uniform(0.6, 0.95), 2)
         paid = round(allowed * random.uniform(0.7, 1.0), 2)
         member_resp = round(allowed - paid, 2)
+        next_claim_num += 1
 
         row = {
-            "claim_id": f"CLM{i//3:07d}",  # ~3 lines per claim on average
+            "claim_id": f"CLM{next_claim_num:07d}",
             "member_sk": member_sk,
             "provider_sk": random.choice(provider_sks) if claim_type == "Medical" else None,
             "pharmacy_id": random.choice(pharmacy_ids) if claim_type == "Pharmacy" else None,
             "diagnosis_id": random.choice(diagnosis_ids),
-            "procedure_id": random.choice(procedure_ids) if claim_type == "Medical" else None,
+            "procedure_id": procedure_id,
             "drug_sk": random.choice(drug_sks) if claim_type == "Pharmacy" else None,
             "plan_id": int(member_row["plan_id"]),
             "geography_id": int(member_row["geography_id"]),
@@ -271,10 +279,85 @@ def gen_fact_claims(scale_cfg, members, providers, pharmacies, diagnoses, proced
             "member_responsibility": member_resp,
             "days_to_adjudicate": random.randint(1, 30),
             "is_fraud_truth": is_fraud,
+            "is_index_admission": is_index_admission,
+            "is_readmission_truth": False,  # set below, on a subset of index admissions
         }
         rows.append(row)
 
-    return pd.DataFrame(rows)
+    claims_df = pd.DataFrame(rows)
+
+    # --- Inject genuine readmissions, weighted by realistic risk factors ---
+    # Real healthcare readmission rate is measured at the INDEX ADMISSION level:
+    # of all inpatient stays, what fraction were followed by another inpatient
+    # stay for the same member within 30 days? This is not decorative -- it is
+    # the actual label the Phase 3 readmission model has to predict.
+    #
+    # Critically, the readmission flag is NOT assigned uniformly at random --
+    # it's weighted by risk_tier and chronic-diagnosis status, the same way
+    # real readmission risk correlates with patient acuity. A uniformly random
+    # label would give the model nothing learnable (verified: this was the
+    # first version, and it produced ~12% readmission rate across every risk
+    # tier with no separation -- pure noise, not a usable target).
+    index_admissions = claims_df[claims_df["is_index_admission"]].copy()
+    member_risk = members.set_index("member_sk")["risk_tier"].to_dict()
+    diag_chronic = diagnoses.set_index("diagnosis_id")["is_chronic"].to_dict()
+
+    risk_weight = {"Low": 1.0, "Medium": 1.8, "High": 3.2, "Catastrophic": 5.0}
+    weights = index_admissions.apply(
+        lambda r: risk_weight.get(member_risk.get(r["member_sk"]), 1.0)
+        * (2.2 if diag_chronic.get(r["diagnosis_id"], False) else 1.0),
+        axis=1,
+    ).values
+    weights = weights / weights.sum()
+
+    n_readmit = int(len(index_admissions) * GROUND_TRUTH["readmission_rate"])
+    n_readmit = min(n_readmit, len(index_admissions))
+    readmit_index_positions = np.random.choice(
+        index_admissions.index, size=n_readmit, replace=False, p=weights
+    )
+
+    readmission_rows = []
+    for pos in readmit_index_positions:
+        claims_df.loc[pos, "is_readmission_truth"] = True
+        idx_row = claims_df.loc[pos]
+        readmit_date = idx_row["service_date"] + timedelta(days=random.randint(1, 30))
+        readmit_billed = round(float(idx_row["billed_amount"]) * random.uniform(0.8, 1.2), 2)
+        readmit_allowed = round(readmit_billed * random.uniform(0.6, 0.95), 2)
+        readmit_paid = round(readmit_allowed * random.uniform(0.7, 1.0), 2)
+        next_claim_num += 1
+        readmission_rows.append({
+            "claim_id": f"CLM{next_claim_num:07d}",
+            "member_sk": idx_row["member_sk"],
+            "provider_sk": idx_row["provider_sk"],
+            "pharmacy_id": None,
+            "diagnosis_id": idx_row["diagnosis_id"],
+            "procedure_id": inpatient_procedure_id,
+            "drug_sk": None,
+            "plan_id": idx_row["plan_id"],
+            "geography_id": idx_row["geography_id"],
+            "date_id": int(readmit_date.strftime("%Y%m%d")) if readmit_date <= END_DATE else idx_row["date_id"],
+            "service_date": readmit_date if readmit_date <= END_DATE else idx_row["service_date"],
+            "claim_type": "Medical",
+            "claim_status": "Paid",
+            "billed_amount": readmit_billed,
+            "allowed_amount": readmit_allowed,
+            "paid_amount": readmit_paid,
+            "member_responsibility": round(readmit_allowed - readmit_paid, 2),
+            "days_to_adjudicate": random.randint(1, 30),
+            "is_fraud_truth": False,
+            "is_index_admission": False,  # this is the readmission EVENT, not a new index stay
+            "is_readmission_truth": False,
+        })
+
+    if readmission_rows:
+        readmit_df = pd.DataFrame(readmission_rows)
+        for col in claims_df.columns:
+            if col not in readmit_df.columns:
+                readmit_df[col] = None
+        readmit_df = readmit_df[claims_df.columns]  # match column order/set exactly
+        claims_df = pd.concat([claims_df, readmit_df], ignore_index=True)
+
+    return claims_df
 
 
 def main(scale: str, out_dir: Path):
@@ -309,10 +392,15 @@ def main(scale: str, out_dir: Path):
         print(f"  wrote {path}  ({len(df):,} rows)")
 
     # Ground truth manifest — this is what Phase 3's model evaluation checks against.
+    n_index = int(claims["is_index_admission"].sum())
+    n_readmit = int(claims["is_readmission_truth"].sum())
     manifest = {
         "scale": scale,
         "ground_truth": GROUND_TRUTH,
         "actual_fraud_rate_in_data": round(claims["is_fraud_truth"].mean(), 4),
+        "actual_readmission_rate_in_data": round(n_readmit / n_index, 4) if n_index else None,
+        "n_index_admissions": n_index,
+        "n_readmission_events": n_readmit,
         "row_counts": {k: len(v) for k, v in tables.items()},
     }
     with open(out_dir / "ground_truth_manifest.json", "w") as f:
