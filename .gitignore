@@ -7,3 +7,5 @@ venv/
 mlruns/
 mlflow.db
 models/catboost_info/
+models/mlruns/
+models/mlflow.db
