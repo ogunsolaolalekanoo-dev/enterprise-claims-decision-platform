@@ -4,16 +4,7 @@ Phase 3, Model 2: Fraud Detection.
 Two-model ensemble: CatBoost + LightGBM. PR-AUC as primary metric given
 severe class imbalance, SHAP explainability, F1-tuned decision threshold.
 
-Note: an XGBoost/CatBoost/LightGBM three-model ensemble was the original
-design and is what the standalone Fraud Detection Engine project uses.
-XGBoost is dropped here specifically because it segfaults on this
-project's development machine (macOS + Anaconda) due to a libomp/MKL
-runtime conflict that persisted even after reinstalling libomp via
-Homebrew, installing xgboost via conda-forge, and the standard
-KMP_DUPLICATE_LIB_OK=TRUE workaround -- all three were tried, all three
-failed at the actual model-fitting step. This is a documented, deliberate
-scope reduction due to a specific environment constraint, not an
-oversight. A two-model ensemble is still a legitimate, defensible result.
+
 
 Validated against the injected ground truth from Phase 1's synthetic data
 generator: is_fraud_truth, target rate 1.5% (see
@@ -166,6 +157,28 @@ def main(data_dir: Path):
 
     print("\nMLflow run logged (sqlite:///mlflow.db).")
     return {"ensemble_roc_auc": ensemble_roc, "ensemble_pr_auc": ensemble_pr}
+
+
+def train_final_fraud_model(data_dir: Path):
+    """Train on ALL available labeled data for deployment (not a train/test
+    split -- that's what walk-forward validation in main() is for). This is
+    the model the API actually serves; validation numbers come from main()."""
+    df, feature_cols = build_features(data_dir)
+    X, y = df[feature_cols], df["is_fraud_truth"].astype(int)
+
+    models = {
+        "catboost": CatBoostClassifier(
+            iterations=200, depth=4, learning_rate=0.05,
+            auto_class_weights="Balanced", verbose=False, random_state=42,
+        ),
+        "lightgbm": lgb.LGBMClassifier(
+            n_estimators=200, max_depth=4, learning_rate=0.05,
+            class_weight="balanced", verbose=-1, random_state=42,
+        ),
+    }
+    for model in models.values():
+        model.fit(X, y)
+    return models, feature_cols
 
 
 if __name__ == "__main__":

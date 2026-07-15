@@ -19,3 +19,8 @@ psycopg2-binary>=2.9
 # Phase 6 — dashboard (installed when Phase 6 starts)
 # streamlit>=1.28
 # plotly>=5.18
+
+# Phase 5 - API
+fastapi>=0.104
+uvicorn>=0.24
+joblib>=1.3

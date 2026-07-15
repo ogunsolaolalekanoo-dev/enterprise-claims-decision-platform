@@ -147,6 +147,20 @@ def main(data_dir: Path):
     return {"ensemble_mae": ensemble_mae, "ensemble_r2": ensemble_r2}
 
 
+def train_final_risk_model(data_dir: Path):
+    """Train on ALL available member-year data for deployment."""
+    df, feature_cols = build_features(data_dir)
+    X, y = df[feature_cols], df["future_total_paid"]
+
+    models = {
+        "catboost": CatBoostRegressor(iterations=200, depth=4, learning_rate=0.05, verbose=False, random_state=42),
+        "lightgbm": lgb.LGBMRegressor(n_estimators=200, max_depth=4, learning_rate=0.05, verbose=-1, random_state=42),
+    }
+    for model in models.values():
+        model.fit(X, y)
+    return models, feature_cols, df
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="../data")

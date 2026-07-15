@@ -175,6 +175,18 @@ def main(data_dir: Path, holdout_months: int = 4):
     return summary
 
 
+def train_final_forecast_model(data_dir: Path):
+    """Fit Prophet on ALL available months, ready to forecast forward beyond
+    the data's end date. Used by the API's /forecast endpoint -- this is not
+    the walk-forward validation in main(), which exists to measure accuracy,
+    not to produce the model actually served."""
+    monthly = load_monthly_series(data_dir)
+    prophet_df = monthly.rename(columns={"month": "ds", "total_paid": "y"})
+    model = Prophet(yearly_seasonality=False, weekly_seasonality=False, daily_seasonality=False)
+    model.fit(prophet_df)
+    return model, monthly
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="../data")

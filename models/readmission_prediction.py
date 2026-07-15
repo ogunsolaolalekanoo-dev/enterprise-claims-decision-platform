@@ -138,6 +138,26 @@ def main(data_dir: Path):
     return {"ensemble_roc_auc": ensemble_roc, "ensemble_pr_auc": ensemble_pr}
 
 
+def train_final_readmission_model(data_dir: Path):
+    """Train on ALL available labeled data for deployment."""
+    df, feature_cols = build_features(data_dir)
+    X, y = df[feature_cols], df["is_readmission_truth"].astype(int)
+
+    models = {
+        "catboost": CatBoostClassifier(
+            iterations=200, depth=4, learning_rate=0.05,
+            auto_class_weights="Balanced", verbose=False, random_state=42,
+        ),
+        "lightgbm": lgb.LGBMClassifier(
+            n_estimators=200, max_depth=4, learning_rate=0.05,
+            class_weight="balanced", verbose=-1, random_state=42,
+        ),
+    }
+    for model in models.values():
+        model.fit(X, y)
+    return models, feature_cols
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="../data")
