@@ -82,14 +82,53 @@ def detect_duplicates(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return deduped, before - len(deduped)
 
 
+DIMENSION_LOAD_ORDER = [
+    # (csv/table name, column list in load order — must match dim_calendar.csv etc.)
+    ("dim_calendar", ["date_id", "full_date", "year", "quarter", "month", "month_name",
+                       "week_of_year", "day_of_week", "day_name", "is_weekend", "is_holiday",
+                       "fiscal_year", "fiscal_period"]),
+    ("dim_geography", ["geography_id", "state_code", "state_name", "region", "zip3", "msa_name"]),
+    ("dim_plan", ["plan_id", "plan_code", "plan_name", "plan_type", "deductible", "oop_max",
+                  "premium_pmpm", "effective_year"]),
+    # dim_provider is self-referencing (parent_org_id -> provider_sk). The generator writes
+    # parent organizations first with lower provider_sk values, so loading the file in its
+    # existing row order satisfies the FK without a second pass.
+    ("dim_provider", ["provider_sk", "provider_id", "provider_name", "specialty",
+                       "network_status", "tier", "parent_org_id"]),
+    ("dim_pharmacy", ["pharmacy_id", "pharmacy_name", "chain_name", "channel", "network_status"]),
+    ("dim_diagnosis", ["diagnosis_id", "icd10_code", "description", "category", "is_chronic"]),
+    ("dim_procedure", ["procedure_id", "cpt_code", "description", "category"]),
+    ("dim_drug", ["drug_sk", "ndc_code", "drug_name", "therapeutic_class", "brand_or_generic",
+                  "formulary_tier", "valid_from", "valid_to", "is_current"]),
+    # dim_member depends on dim_plan and dim_geography, both already loaded above.
+    ("dim_member", ["member_sk", "member_id", "birth_year", "gender", "enrollment_date",
+                     "plan_id", "geography_id", "risk_tier", "valid_from", "valid_to", "is_current"]),
+]
+
+
 def load_dimension(conn, table: str, df: pd.DataFrame, columns: list[str]):
     with conn.cursor() as cur:
         cols_sql = ", ".join(columns)
         placeholders = ", ".join(["%s"] * len(columns))
         insert_sql = f"INSERT INTO {table} ({cols_sql}) VALUES ({placeholders}) ON CONFLICT DO NOTHING"
-        records = [tuple(row[c] for c in columns) for _, row in df.iterrows()]
+        # NaN-safe: pandas NaN must become SQL NULL, not the literal string "nan".
+        records = [
+            tuple(row[c] if pd.notna(row[c]) else None for c in columns)
+            for _, row in df.iterrows()
+        ]
         psycopg2.extras.execute_batch(cur, insert_sql, records, page_size=1000)
     log.info(f"  loaded {len(df):,} rows into {table}")
+
+
+def load_all_dimensions(conn, data_dir: Path):
+    """This was the missing step: fact_claims has foreign keys into every one
+    of these tables, so they must all be loaded, in this order, before a
+    single fact row is inserted."""
+    for table, columns in DIMENSION_LOAD_ORDER:
+        df = pd.read_csv(data_dir / f"{table}.csv")
+        load_dimension(conn, table, df, columns)
+    conn.commit()
+    log.info("All dimension tables loaded and committed.")
 
 
 def load_fact_claims(conn, df: pd.DataFrame):
@@ -104,7 +143,13 @@ def load_fact_claims(conn, df: pd.DataFrame):
         cols_sql = ", ".join(columns)
         placeholders = ", ".join(["%s"] * len(columns))
         insert_sql = f"INSERT INTO fact_claims ({cols_sql}) VALUES ({placeholders})"
-        records = [tuple(row[c] if pd.notna(row[c]) else None for c in columns) for _, row in df.iterrows()]
+        # NaN-safe: provider_sk/pharmacy_id/procedure_id/drug_sk are legitimately
+        # NULL depending on claim_type (Medical vs Pharmacy) — pandas represents
+        # that as NaN, which must become SQL NULL, not a crash or a literal "nan".
+        records = [
+            tuple(row[c] if pd.notna(row[c]) else None for c in columns)
+            for _, row in df.iterrows()
+        ]
         psycopg2.extras.execute_batch(cur, insert_sql, records, page_size=1000)
     log.info(f"  loaded {len(df):,} rows into fact_claims")
 
@@ -145,6 +190,7 @@ def run(data_dir: Path, dry_run: bool = False):
 
     conn = get_connection()
     try:
+        load_all_dimensions(conn, data_dir)
         load_fact_claims(conn, good)
         quarantine(conn, bad)
         with conn.cursor() as cur:
