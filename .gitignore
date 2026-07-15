@@ -10,3 +10,5 @@ models/catboost_info/
 models/mlruns/
 models/mlflow.db
 models/artifacts/
+.DS_Store
+**/.DS_Store
